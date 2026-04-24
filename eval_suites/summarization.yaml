@@ -1,0 +1,50 @@
+name: news-summarization
+description: Short-form news summarization quality (faithfulness + conciseness).
+
+models:
+  - provider: openai
+    model: gpt-4o-mini
+    temperature: 0.0
+    max_tokens: 200
+  - provider: anthropic
+    model: claude-haiku-4-5
+    temperature: 0.0
+    max_tokens: 200
+
+concurrency: 8
+
+prompt_template: |
+  Summarize the following in one sentence. Do not include any information that is not in the text.
+
+  {input}
+
+scorers:
+  - type: composite
+    weights:
+      semantic: 0.7
+      judge: 0.3
+    scorers:
+      - name: semantic
+        type: semantic
+        threshold: 0.3
+      - name: judge
+        type: llm_judge
+        provider: anthropic
+        model: claude-sonnet-4-6
+        rubric: |
+          Grade the candidate summary on faithfulness (no hallucinated facts)
+          and conciseness (single sentence). Return JSON: {"score": <0-1>, "reasoning": "..."}
+
+cases:
+  - id: fed-rate
+    input: "The Federal Reserve raised its benchmark rate by a quarter point on Wednesday, citing persistent core inflation and a still-tight labor market. It was the eleventh hike in the current cycle."
+    expected: "The Fed raised rates by 25bps, citing persistent inflation and a tight labor market."
+    tags: [finance, short]
+  - id: eu-ai-act
+    input: "The European Parliament passed the AI Act on Tuesday, establishing the world's first comprehensive regulatory framework for artificial intelligence, with tiered obligations based on system risk."
+    expected: "The EU Parliament passed the AI Act, creating a risk-tiered framework for regulating AI."
+    tags: [policy, short]
+  - id: earnings
+    input: "Acme Corp reported Q3 revenue of $4.2B, beating analyst estimates of $4.0B, driven by strong enterprise software sales. Net income was $720M, up 18% year-over-year."
+    expected: "Acme Corp beat Q3 revenue estimates at $4.2B with 18% YoY net income growth, led by enterprise software."
+    tags: [finance, earnings]

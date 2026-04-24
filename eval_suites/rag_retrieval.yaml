@@ -1,0 +1,67 @@
+name: rag-retrieval-quality
+description: Evaluate answers generated from retrieved context (faithfulness + groundedness).
+
+models:
+  - provider: anthropic
+    model: claude-sonnet-4-6
+    temperature: 0.0
+    max_tokens: 400
+
+concurrency: 4
+
+prompt_template: |
+  Answer the question using ONLY the provided context. If the context does not
+  contain the answer, reply "I don't know." Cite passages with [n].
+
+  Context:
+  {context}
+
+  Question: {input}
+
+scorers:
+  - type: composite
+    weights:
+      semantic: 0.5
+      judge: 0.4
+      citation: 0.1
+    scorers:
+      - name: semantic
+        type: semantic
+        threshold: 0.25
+      - name: judge
+        type: llm_judge
+        provider: anthropic
+        model: claude-sonnet-4-6
+        rubric: |
+          Grade the answer on groundedness (is every claim supported by the context?)
+          and correctness (does it match the reference?). Heavily penalize hallucinations.
+          Return JSON: {"score": <0-1>, "reasoning": "..."}
+      - name: citation
+        type: regex
+        pattern: "\\[\\d+\\]"
+
+cases:
+  - id: rag-001
+    input: "What year was the company founded?"
+    expected: "2014"
+    metadata:
+      context: |
+        [1] Acme Corp was founded in 2014 in Berlin by former SAP engineers.
+        [2] The company now employs over 1,200 people across eight offices.
+    tags: [factoid, single-hop]
+  - id: rag-002
+    input: "How many offices does Acme have, and where is HQ?"
+    expected: "Acme has eight offices; HQ is in Berlin."
+    metadata:
+      context: |
+        [1] Acme Corp was founded in 2014 in Berlin by former SAP engineers.
+        [2] The company now employs over 1,200 people across eight offices.
+    tags: [multi-hop]
+  - id: rag-003
+    input: "What is the company's annual revenue?"
+    expected: "I don't know."
+    metadata:
+      context: |
+        [1] Acme Corp was founded in 2014 in Berlin by former SAP engineers.
+        [2] The company now employs over 1,200 people across eight offices.
+    tags: [refusal, out-of-context]

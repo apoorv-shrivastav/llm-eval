@@ -1,0 +1,5 @@
+{"id": "cap-fr", "input": "What is the capital of France?", "expected": "Paris", "tags": ["europe"]}
+{"id": "cap-jp", "input": "What is the capital of Japan?", "expected": "Tokyo", "tags": ["asia"]}
+{"id": "cap-ke", "input": "What is the capital of Kenya?", "expected": "Nairobi", "tags": ["africa"]}
+{"id": "cap-br", "input": "What is the capital of Brazil?", "expected": "Brasília", "tags": ["americas"]}
+{"id": "cap-au", "input": "What is the capital of Australia?", "expected": "Canberra", "tags": ["oceania"]}

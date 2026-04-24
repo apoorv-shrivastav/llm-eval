@@ -1,0 +1,46 @@
+name: support-ticket-classification
+description: Classify incoming support tickets into a fixed label set.
+
+models:
+  - provider: openai
+    model: gpt-4o-mini
+    temperature: 0.0
+    max_tokens: 20
+  - provider: anthropic
+    model: claude-haiku-4-5
+    temperature: 0.0
+    max_tokens: 20
+
+concurrency: 16
+
+prompt_template: |
+  Classify the support ticket into exactly one of: billing, bug, feature_request, account, other.
+  Respond with the label only, lowercase, no punctuation.
+
+  Ticket: {input}
+
+scorers:
+  - type: exact_match
+    case_sensitive: false
+
+cases:
+  - id: t-001
+    input: "I was charged twice for my subscription this month."
+    expected: "billing"
+    tags: [billing]
+  - id: t-002
+    input: "The export button crashes the app every time I click it on Safari."
+    expected: "bug"
+    tags: [bug, browser]
+  - id: t-003
+    input: "Would love to see dark mode support in the iOS app."
+    expected: "feature_request"
+    tags: [feature_request, mobile]
+  - id: t-004
+    input: "I can't log in, it says my email isn't recognized."
+    expected: "account"
+    tags: [account, auth]
+  - id: t-005
+    input: "Just wanted to say thanks for the great product!"
+    expected: "other"
+    tags: [other]

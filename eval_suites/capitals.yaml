@@ -1,0 +1,22 @@
+name: capitals-qa
+description: World capitals, loaded from an external JSONL dataset.
+
+models:
+  - provider: openai
+    model: gpt-4o-mini
+    temperature: 0.0
+    max_tokens: 30
+
+concurrency: 8
+
+cases_path: datasets/capitals.jsonl
+
+prompt_template: |
+  Answer with the capital city name only, no punctuation.
+
+  Q: {input}
+  A:
+
+scorers:
+  - type: exact_match
+    case_sensitive: false
