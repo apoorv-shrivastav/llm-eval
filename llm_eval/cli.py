@@ -86,14 +86,18 @@ def run(
     cfg = _filter_suite(cfg, tag, case_id, model)
     cases = cfg.resolved_cases()
     n_cases = len(cases)
-    n_models = max(1, len(cfg.models)) if cfg.models else 1
-    total = n_cases * n_models
+    n_models = len(cfg.models)
 
-    if total == 0:
+    if n_models == 0:
+        console.print("[yellow]No models configured (or all filtered out); nothing to run.[/]")
+        raise typer.Exit(code=2)
+    if n_cases == 0:
         console.print("[yellow]No cases matched the filters; nothing to run.[/]")
         raise typer.Exit(code=2)
 
-    if no_progress or total == 0:
+    total = n_cases * n_models
+
+    if no_progress:
         result = asyncio.run(Runner(cfg).run())
     else:
         with Progress(
@@ -185,7 +189,7 @@ def validate(
         template_keys = {
             name for _, name, _, _ in string.Formatter().parse(cfg.prompt_template) if name
         }
-        for case in cases[:50]:
+        for case in cases:
             available = {"input"} | set(case.metadata.keys())
             missing = template_keys - available
             if missing:

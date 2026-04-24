@@ -123,14 +123,6 @@ def test_samples_zero_rejected():
         LLMJudgeScorer(samples=0)
 
 
-@pytest.mark.asyncio
-async def test_cot_block_present_in_prompt_by_default():
-    scripted = FakeJudge('{"score": 0.5, "reasoning": "r"}')
-    s = _with_provider(LLMJudgeScorer(), scripted)
-    await s.score("the-input", "the-output", "the-ref")
-    prompt = scripted  # dummy assign — we instead inspect via a capture provider below
-
-
 class CapturingJudge(Provider):
     def __init__(self, reply='{"score": 0.5, "reasoning": "r"}'):
         super().__init__(model="claude-sonnet-4-6")

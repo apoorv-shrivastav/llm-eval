@@ -108,6 +108,50 @@ def test_run_filters_by_case_id(tmp_path: Path):
     assert {c["case_id"] for c in data["cases"]} == {"b"}
 
 
+def test_run_with_no_models_exits_nonzero(tmp_path: Path):
+    suite_path = tmp_path / "no_models.yaml"
+    suite_path.write_text(
+        yaml.safe_dump({
+            "name": "no-models",
+            "models": [],
+            "scorers": [{"type": "exact_match"}],
+            "cases": [{"id": "a", "input": "hi", "expected": "hi"}],
+        })
+    )
+    result = runner.invoke(app, ["run", str(suite_path), "--quiet", "--no-progress"])
+    assert result.exit_code == 2
+    assert "model" in result.stdout.lower()
+
+
+def test_run_model_filter_emptying_suite_exits_nonzero(tmp_path: Path):
+    suite = _write_local_suite(tmp_path)
+    result = runner.invoke(
+        app,
+        ["run", str(suite), "--model", "nonexistent", "--quiet", "--no-progress"],
+    )
+    assert result.exit_code == 2
+
+
+def test_validate_checks_every_case_not_just_first_50(tmp_path: Path):
+    """Previously the validator stopped at case 50, letting broken cases slip through."""
+    cases = [{"id": f"c{i}", "input": "hi", "metadata": {"context": "ok"}} for i in range(75)]
+    # Case 60 has no `context` key — must be caught.
+    cases[60] = {"id": "c60", "input": "hi"}
+    suite_path = tmp_path / "big.yaml"
+    suite_path.write_text(
+        yaml.safe_dump({
+            "name": "big",
+            "models": [],
+            "scorers": [{"type": "exact_match"}],
+            "prompt_template": "{input} {context}",
+            "cases": cases,
+        })
+    )
+    result = runner.invoke(app, ["validate", str(suite_path)])
+    assert result.exit_code == 1
+    assert "c60" in result.stdout
+
+
 def test_run_filter_no_match_exits_nonzero(tmp_path: Path):
     suite = _write_local_suite(tmp_path)
     result = runner.invoke(

@@ -58,6 +58,48 @@ async def test_json_roundtrip(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_dropped_candidate_cases_flagged_as_regression():
+    """A case present in baseline but missing from candidate must count as a regression.
+
+    Previously compare_runs only iterated over candidate keys, which let a
+    partial/empty candidate compare 'clean' against a fuller baseline.
+    """
+    full = [EvalCase(id="a", input="a", expected="a"), EvalCase(id="b", input="b", expected="b")]
+    baseline = await _run_with(lambda p: p, full)
+    partial = await _run_with(lambda p: p, [full[0]])
+    report = compare_runs(baseline, partial)
+    assert report.has_regressions
+    dropped_ids = {d.case_id for d in report.dropped_cases}
+    assert dropped_ids == {"b"}
+    assert report.dropped_cases[0].baseline_score == 1.0
+
+
+@pytest.mark.asyncio
+async def test_empty_candidate_vs_full_baseline_is_regression():
+    """The degenerate case: the candidate produced no results at all."""
+    baseline = await _run_with(lambda p: p, [EvalCase(id="a", input="a", expected="a")])
+    empty = baseline.model_copy(update={"cases": [], "summaries": []})
+    report = compare_runs(baseline, empty)
+    assert report.has_regressions
+    assert len(report.dropped_cases) == 1
+
+
+@pytest.mark.asyncio
+async def test_added_candidate_cases_are_not_regressions():
+    baseline = await _run_with(lambda p: p, [EvalCase(id="a", input="a", expected="a")])
+    expanded = await _run_with(
+        lambda p: p,
+        [
+            EvalCase(id="a", input="a", expected="a"),
+            EvalCase(id="new", input="new", expected="new"),
+        ],
+    )
+    report = compare_runs(baseline, expanded)
+    assert not report.has_regressions
+    assert any(entry.startswith("new@") for entry in report.added_cases)
+
+
+@pytest.mark.asyncio
 async def test_new_failure_flag():
     cases = [EvalCase(id="a", input="a", expected="a")]
     good = await _run_with(lambda p: "a", cases)

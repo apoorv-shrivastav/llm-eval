@@ -16,6 +16,9 @@ from llm_eval.scorers import build_scorer
 from llm_eval.scorers.base import Scorer, ScorerResult
 
 
+SCHEMA_VERSION = "1"
+
+
 class CaseResult(BaseModel):
     case_id: str
     model_label: str
@@ -47,6 +50,7 @@ class ModelSummary(BaseModel):
 
 
 class RunResult(BaseModel):
+    schema_version: str = SCHEMA_VERSION
     suite_name: str
     started_at: str
     finished_at: str
@@ -58,8 +62,6 @@ class RunResult(BaseModel):
 
 
 class _SafeFormatDict(dict):
-    """Used to keep prompt-template formatting from exploding on missing keys."""
-
     def __missing__(self, key: str) -> str:
         raise KeyError(key)
 
@@ -110,22 +112,40 @@ class Runner:
             ) from None
 
     @staticmethod
+    def _walk_components(components: dict[str, Any]):
+        """Yield every component entry, recursing into nested composites.
+
+        Composite scorers store nested components under
+        ``entry['metadata']['components']``; the top-level walk misses them.
+        """
+        for entry in components.values():
+            if not isinstance(entry, dict):
+                continue
+            yield entry
+            meta = entry.get("metadata")
+            if isinstance(meta, dict):
+                nested = meta.get("components")
+                if isinstance(nested, dict):
+                    yield from Runner._walk_components(nested)
+
+    @staticmethod
     def _judge_tokens_from_components(components: dict[str, Any]) -> int:
         total = 0
-        for entry in components.values():
-            meta = entry.get("metadata") if isinstance(entry, dict) else None
+        for entry in Runner._walk_components(components):
+            meta = entry.get("metadata")
             if isinstance(meta, dict) and isinstance(meta.get("tokens"), int):
-                total += meta["tokens"]
+                # Only count entries that actually came from a judge call.
+                # Judge metadata carries a 'judge_model' key; semantic/regex
+                # scorers do not set 'tokens'.
+                if "judge_model" in meta:
+                    total += meta["tokens"]
         return total
 
     @staticmethod
     def _judge_cost_from_components(components: dict[str, Any]) -> float:
-        # Judge cost tracking is a best-effort: composite scorer only surfaces
-        # total tokens, not the prompt/completion split, so we apply output-rate
-        # as a conservative proxy when we know the judge model.
         total = 0.0
-        for entry in components.values():
-            meta = entry.get("metadata") if isinstance(entry, dict) else None
+        for entry in Runner._walk_components(components):
+            meta = entry.get("metadata")
             if not isinstance(meta, dict):
                 continue
             tokens = meta.get("tokens")
@@ -154,7 +174,10 @@ class Runner:
                     temperature=mc.temperature,
                 )
                 latency_ms = (time.perf_counter() - start) * 1000
-                scorer_res: ScorerResult = await scorer.score(case.input, comp.text, case.expected)
+                # Pass the rendered prompt (not case.input) so judge scorers
+                # see the same context the model saw — critical for RAG-style
+                # suites where metadata carries the context.
+                scorer_res: ScorerResult = await scorer.score(prompt, comp.text, case.expected)
                 components = scorer_res.metadata.get("components") or {
                     scorer.name: {
                         "score": scorer_res.score,
@@ -202,24 +225,40 @@ class Runner:
         started_at = datetime.now(timezone.utc).isoformat()
         cases = self.suite.resolved_cases()
         providers = self._build_providers()
+        if not providers:
+            raise ValueError(
+                "no providers to run against — suite has no models and no "
+                "providers were supplied to Runner()"
+            )
         scorer = self._build_scorer()
         sem = asyncio.Semaphore(max(1, self.suite.concurrency))
 
-        tasks = [
-            asyncio.create_task(self._run_one(case, mc, prov, scorer, sem))
-            for case in cases
-            for mc, prov in providers
-        ]
+        # Build an explicit submission order so results can be sorted back
+        # into (case, model) order after concurrent execution. Progress is
+        # still tracked live via as_completed.
+        ordered: list[tuple[int, EvalCase, ModelConfig, Provider]] = []
+        for case_idx, case in enumerate(cases):
+            for model_idx, (mc, prov) in enumerate(providers):
+                ordered.append((case_idx * len(providers) + model_idx, case, mc, prov))
+        model_label_order = [mc.label or prov.label for mc, prov in providers]
+
+        async def _indexed(idx: int, case: EvalCase, mc: ModelConfig, prov: Provider) -> tuple[int, CaseResult]:
+            return idx, await self._run_one(case, mc, prov, scorer, sem)
+
+        tasks = [asyncio.create_task(_indexed(idx, c, mc, p)) for idx, c, mc, p in ordered]
         total = len(tasks)
-        results: list[CaseResult] = []
+        collected: list[tuple[int, CaseResult]] = []
         for i, coro in enumerate(asyncio.as_completed(tasks), start=1):
-            results.append(await coro)
+            collected.append(await coro)
             if self._progress_callback is not None:
                 res = self._progress_callback(i, total)
                 if asyncio.iscoroutine(res):
                     await res
 
-        summaries = _summarise(results)
+        collected.sort(key=lambda t: t[0])
+        results = [r for _, r in collected]
+
+        summaries = _summarise(results, model_label_order)
         return RunResult(
             suite_name=self.suite.name,
             started_at=started_at,
@@ -240,12 +279,24 @@ def _percentile(values: list[float], pct: float) -> float:
     return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
 
 
-def _summarise(results: list[CaseResult]) -> list[ModelSummary]:
+def _summarise(results: list[CaseResult], model_order: list[str] | None = None) -> list[ModelSummary]:
     by_model: dict[str, list[CaseResult]] = {}
     for r in results:
         by_model.setdefault(r.model_label, []).append(r)
+
+    # Preserve suite-declared model order when provided; fall back to
+    # insertion order for any labels that slipped through (custom providers, etc.).
+    if model_order:
+        ordered_labels = [m for m in model_order if m in by_model]
+        for label in by_model:
+            if label not in ordered_labels:
+                ordered_labels.append(label)
+    else:
+        ordered_labels = list(by_model)
+
     out: list[ModelSummary] = []
-    for label, rs in by_model.items():
+    for label in ordered_labels:
+        rs = by_model[label]
         scores = [r.score for r in rs]
         latencies = [r.latency_ms for r in rs]
         tag_scores: dict[str, list[float]] = {}

@@ -17,6 +17,19 @@ class CaseDelta(BaseModel):
     new_failure: bool
 
 
+class DroppedCase(BaseModel):
+    """A (case, model) pair present in the baseline but absent from the candidate.
+
+    Dropped pairs are treated as regressions: silently omitting a case from a
+    candidate run should never let a suite compare 'clean' against a baseline
+    that tested more.
+    """
+
+    case_id: str
+    model_label: str
+    baseline_score: float
+
+
 class ModelDelta(BaseModel):
     model_label: str
     baseline_mean: float
@@ -30,10 +43,12 @@ class ComparisonReport(BaseModel):
     case_deltas: list[CaseDelta]
     regressions: list[CaseDelta] = Field(default_factory=list)
     new_failures: list[CaseDelta] = Field(default_factory=list)
+    dropped_cases: list[DroppedCase] = Field(default_factory=list)
+    added_cases: list[str] = Field(default_factory=list)
 
     @property
     def has_regressions(self) -> bool:
-        return bool(self.regressions) or bool(self.new_failures)
+        return bool(self.regressions) or bool(self.new_failures) or bool(self.dropped_cases)
 
 
 def compare_runs(
@@ -48,13 +63,28 @@ def compare_runs(
     cand_map: dict[tuple[str, str], float] = {
         (c.case_id, c.model_label): c.score for c in candidate.cases
     }
+
     case_deltas: list[CaseDelta] = []
     regressions: list[CaseDelta] = []
     new_failures: list[CaseDelta] = []
-    for key, cand_score in cand_map.items():
+    dropped: list[DroppedCase] = []
+    added: list[str] = []
+
+    all_keys = sorted(set(base_map) | set(cand_map))
+    for key in all_keys:
         base_score = base_map.get(key)
-        if base_score is None:
+        cand_score = cand_map.get(key)
+        if base_score is not None and cand_score is None:
+            dropped.append(DroppedCase(
+                case_id=key[0],
+                model_label=key[1],
+                baseline_score=base_score,
+            ))
             continue
+        if base_score is None and cand_score is not None:
+            added.append(f"{key[0]}@{key[1]}")
+            continue
+        # both present
         delta = cand_score - base_score
         regressed = delta < -threshold
         new_failure = cand_score < failure_cutoff <= base_score
@@ -75,14 +105,15 @@ def compare_runs(
 
     base_summaries = {s.model_label: s.mean_score for s in baseline.summaries}
     cand_summaries = {s.model_label: s.mean_score for s in candidate.summaries}
+    model_labels = sorted(set(base_summaries) | set(cand_summaries))
     model_deltas = [
         ModelDelta(
             model_label=label,
             baseline_mean=base_summaries.get(label, 0.0),
-            candidate_mean=cand_summaries[label],
-            delta=cand_summaries[label] - base_summaries.get(label, 0.0),
+            candidate_mean=cand_summaries.get(label, 0.0),
+            delta=cand_summaries.get(label, 0.0) - base_summaries.get(label, 0.0),
         )
-        for label in cand_summaries
+        for label in model_labels
     ]
 
     return ComparisonReport(
@@ -91,6 +122,8 @@ def compare_runs(
         case_deltas=case_deltas,
         regressions=regressions,
         new_failures=new_failures,
+        dropped_cases=dropped,
+        added_cases=added,
     )
 
 
@@ -120,7 +153,12 @@ def render_comparison(report: ComparisonReport, console: Console | None = None) 
         reg.add_column("Cand", justify="right")
         reg.add_column("Δ", justify="right")
         reg.add_column("Flags")
-        for cd in report.regressions + [c for c in report.new_failures if c not in report.regressions]:
+        seen: set[tuple[str, str]] = set()
+        for cd in report.regressions + report.new_failures:
+            key = (cd.case_id, cd.model_label)
+            if key in seen:
+                continue
+            seen.add(key)
             flags = []
             if cd.regressed:
                 flags.append("regression")
@@ -135,5 +173,26 @@ def render_comparison(report: ComparisonReport, console: Console | None = None) 
                 ",".join(flags),
             )
         console.print(reg)
-    else:
+
+    if report.dropped_cases:
+        dropped_tbl = Table(title="Dropped cases (present in baseline, missing in candidate)")
+        dropped_tbl.add_column("Case")
+        dropped_tbl.add_column("Model")
+        dropped_tbl.add_column("Baseline", justify="right")
+        for d in report.dropped_cases:
+            dropped_tbl.add_row(
+                d.case_id,
+                d.model_label,
+                f"[red]{d.baseline_score:.2f}[/]",
+            )
+        console.print(dropped_tbl)
+
+    if report.added_cases:
+        console.print(
+            f"[dim]Added (not in baseline): {len(report.added_cases)} case(s) — "
+            f"{', '.join(report.added_cases[:5])}"
+            f"{'…' if len(report.added_cases) > 5 else ''}[/]"
+        )
+
+    if not report.has_regressions:
         console.print("[green]No regressions detected.[/]")
